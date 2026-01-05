@@ -352,13 +352,20 @@ class GameApp:
                                             self.matched_this_turn += 1
                                     self.handle_gravity()
                         
-                        # --- 普通遊戲點擊 ---
+                       # 普通遊戲點擊 (修正：加入變暗動畫與防重觸發)
                         elif self.state == STATE_PLAYING and len(self.flipped) < 2:
                             for c in self.grid:
-                                if c.rect.collidepoint(p) and not c.is_flipped and not c.is_matched:
-                                    c.is_flipped = True; self.flipped.append(c)
-                                    if len(self.flipped) == 2:
-                                        self.state = STATE_MATCH_PAUSE; self.state_timer = now
+                                if c.rect.collidepoint(p) and not c.is_matched:
+                                    # 只有在卡片是背面時才觸發翻面與變暗
+                                    if not c.is_flipped:
+                                        c.is_flipped = True
+                                        # 設定變暗 500 毫秒 (0.5秒)
+                                        c.darken_timer = pygame.time.get_ticks() + 500
+                                        self.flipped.append(c)
+                                        
+                                        if len(self.flipped) == 2:
+                                            self.state = STATE_MATCH_PAUSE
+                                            self.state_timer = now
 
             self.update()
             self.draw_ui()
