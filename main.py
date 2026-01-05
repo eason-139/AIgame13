@@ -75,8 +75,8 @@ class GameApp:
             self.grid.append(Card(elem, x, y, self.element_imgs[elem]))
 
     def trigger_element(self, element):
-        """ 觸發首消元素技能 """
-        self.info_text = f"SKILL: {element}!"
+        """ 觸發首消元素技能：僅設定技能前綴，傷害數值由 update 實時累加 """
+        skill_prefix = f"【{element}技能】"
         if element == "Fire":
             for c in self.grid: c.is_inked = False
             self.atk_buff_turns = 3
@@ -91,6 +91,9 @@ class GameApp:
             for t in targets: t.is_locked = True
         elif element == "Dark":
             self.boss_dark_turns = 2
+        
+        # 暫時儲存技能名稱，供 update 組合顯示
+        self.current_skill_name = skill_prefix
 
     def handle_gravity(self):
         """ 處理方塊掉落與補充 """
@@ -122,16 +125,32 @@ class GameApp:
         is_hit = (pygame.time.get_ticks() - self.boss_hit_timer < 500)
         offset_y = -15 if (is_hit and pygame.time.get_ticks()//100%2==0) else 0
         self.screen.blit(self.boss_img, (bx, by + offset_y))
-        if is_hit:
-            s = pygame.Surface((350, 200), pygame.SRCALPHA); s.fill((255, 0, 0, 128))
-            self.screen.blit(s, (bx, by + offset_y))
         
         # Boss 血條與技能 CD
         bw = GRID_COLS * CARD_W
         self.screen.blit(self.font_s.render(f"噴墨 CD: {self.boss_ink_cd}  擾亂 CD: {self.boss_scramble_cd}", True, (255, 255, 255)), (OFFSET_X, 170))
+        
+        # 繪製 Boss 血條背景與主體
         pygame.draw.rect(self.screen, (30, 30, 30), (OFFSET_X, 230, bw, 25))
         pygame.draw.rect(self.screen, COLOR_BOSS, (OFFSET_X, 230, bw*(max(0, self.boss_hp)/self.boss_max_hp), 25))
         self.screen.blit(self.font_s.render("BOSS", True, (255,255,255)), (OFFSET_X, 200))
+
+        # --- 新增：在血條右側顯示暗元素負面效果 ---
+        if self.boss_dark_turns > 0:
+            # 設定顯示位置：血條右端再往右偏移 20 像素
+            status_x = OFFSET_X + bw + 20
+            status_y = 230
+            
+            # 繪製一個暗紫色的小標籤背景
+            status_rect = pygame.Rect(status_x, status_y - 5, 140, 35)
+            pygame.draw.rect(self.screen, (60, 20, 80), status_rect, border_radius=5)
+            pygame.draw.rect(self.screen, ELEMENTS["Dark"], status_rect, 2, border_radius=5)
+            
+            # 繪製狀態文字
+            dark_msg = f"脆弱: {self.boss_dark_turns} 回合"
+            dark_txt = self.font_s.render(dark_msg, True, (230, 180, 255))
+            self.screen.blit(dark_txt, (status_x + 10, status_y))
+        # ------------------------------------------
 
         # --- 2. 中央戰報欄 ---
         info_rect = pygame.Rect(OFFSET_X, 280, bw, 110)
@@ -164,43 +183,81 @@ class GameApp:
         btn_t = self.font_s.render("MENU", True, (255, 255, 255))
         self.screen.blit(btn_t, (self.menu_btn_rect.centerx - btn_t.get_width()//2, self.menu_btn_rect.centery - btn_t.get_height()//2))
 
-        # --- 5. 遊戲結束畫面 (WIN / GAMEOVER) ---
+    def draw_end_screen(self):
+        """ 獨立的結束畫面渲染：確保遮罩與文字在最上層 """
         if self.state in ["WIN", "GAMEOVER"]:
+            # 1. 建立覆蓋全螢幕（包含卡牌）的黑色半透明遮罩
             overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-            overlay.fill((0, 0, 0, 200)); self.screen.blit(overlay, (0, 0))
+            overlay.fill((0, 0, 0, 200)) # 200 的透明度
+            self.screen.blit(overlay, (0, 0))
+
+            # 2. 顯示 WIN 或 GAME OVER 文字
             msg = "WIN" if self.state == "WIN" else "GAME OVER"
             color = COLOR_FLOW if self.state == "WIN" else COLOR_BOSS
             t = self.font_l.render(msg, True, color)
             self.screen.blit(t, (WIDTH//2 - t.get_width()//2, HEIGHT//2 - 100))
+
+            # 3. 結束畫面的 MENU 按鈕
             self.end_menu_btn_rect = pygame.Rect(WIDTH//2 - 75, HEIGHT//2 + 50, 150, 50)
             pygame.draw.rect(self.screen, (60, 60, 80), self.end_menu_btn_rect, border_radius=10)
             pygame.draw.rect(self.screen, (200, 200, 200), self.end_menu_btn_rect, 2, border_radius=10)
-            self.screen.blit(self.font_s.render("MENU", True, (255, 255, 255)), (self.end_menu_btn_rect.centerx - 35, self.end_menu_btn_rect.centery - 15))
+            btn_t = self.font_s.render("MENU", True, (255, 255, 255))
+            self.screen.blit(btn_t, (self.end_menu_btn_rect.centerx - btn_t.get_width()//2, self.end_menu_btn_rect.centery - btn_t.get_height()//2))    
 
     def boss_action(self):
-        """ 處理 Boss 技能觸發與 CD """
-        self.boss_ink_cd -= 1; self.boss_scramble_cd -= 1
+        """ 處理 Boss 技能觸發與 CD，確保歸零時立即重置 """
+        # 1. 噴墨技能處理
+        self.boss_ink_cd -= 1
         if self.boss_ink_cd <= 0:
             self.info_text = "BOSS: DIGITAL INK!"
-            targets = random.sample([c for c in self.grid if not c.is_matched], 10)
+            # 隨機選取未配對的卡牌噴墨
+            available_cards = [c for c in self.grid if not c.is_matched]
+            targets = random.sample(available_cards, min(len(available_cards), 10))
             for t in targets: t.is_inked = True
-            self.boss_ink_cd = 2
+            self.boss_ink_cd = 2 # 觸發後立即重設為 2，防止變負數
+
+        # 2. 擾亂技能處理
+        self.boss_scramble_cd -= 1
         if self.boss_scramble_cd <= 0:
-            self.state = STATE_SCRAMBLE; self.state_timer = pygame.time.get_ticks()
-            # 擾亂邏輯在 update 處理
+            # 切換到擾亂狀態並啟動計時器
+            self.state = STATE_SCRAMBLE
+            self.state_timer = pygame.time.get_ticks()
+            self.boss_scramble_cd = 4 # 觸發後立即重設為 4，防止變負數
 
     def update(self):
-        """ 狀態機與邏輯更新 """
         now = pygame.time.get_ticks()
+
+        # 結束狀態不更新
+        if self.state in ["WIN", "GAMEOVER"]: return
+
+        # 計算當前預計傷害的輔助邏輯
+        def get_potential_dmg():
+            cur_atk = self.player_atk + (5 if self.atk_buff_turns > 0 else 0)
+            d = self.matched_this_turn * 2 * cur_atk
+            if self.boss_dark_turns > 0: d *= 1.5
+            return int(d)
+
+        # --- 1. 預覽狀態 ---
         if self.state == STATE_PREVIEW:
             elap = now - self.state_timer
             if elap > 5000: self.state = STATE_PLAYING; self.info_text = ""
             else: self.info_text = f"Ready {5 - elap//1000}"
         
-        elif self.state == STATE_WIND:
-            self.info_text = "風元素：掃描中..."
-            if now - self.state_timer > 3000: self.state = STATE_PLAYING; self.info_text = ""
+        # --- 2. 遊戲進行中：即時顯示累計傷害 ---
+        elif self.state == STATE_PLAYING:
+            if self.matched_this_turn > 0:
+                skill_txt = getattr(self, 'current_skill_name', "")
+                self.info_text = f"{skill_txt} 預計傷害: {get_potential_dmg()}"
+            else:
+                self.info_text = ""
+                self.current_skill_name = ""
 
+        # --- 3. 風元素狀態 ---
+        elif self.state == STATE_WIND:
+            self.info_text = f"風元素掃描中... (預計傷害: {get_potential_dmg()})"
+            if now - self.state_timer > 3000: self.state = STATE_PLAYING
+
+        # --- 4. 觸手擾亂狀態 ---
         elif self.state == STATE_SCRAMBLE:
             elapsed = now - self.state_timer
             if elapsed < 1000: self.info_text = "BOSS: 觸手擾亂中..."
@@ -215,9 +272,9 @@ class GameApp:
                             self.grid[ix].element = els[i]
                             self.grid[ix].image = self.element_imgs[els[i]]
                     self.info_text = "BOSS: SCRAMBLE DONE!"
-            else:
-                self.state = STATE_PLAYING; self.info_text = ""; self.boss_scramble_cd = 4
+            else: self.state = STATE_PLAYING; self.boss_scramble_cd = 4
 
+        # --- 5. 配對暫停：配對成功後立即更新傷害顯示 ---
         elif self.state == STATE_MATCH_PAUSE:
             if now - self.state_timer > 500:
                 c1, c2 = self.flipped
@@ -227,69 +284,101 @@ class GameApp:
                     self.matched_this_turn += 1
                     self.combo_energy = min(100, self.combo_energy + (self.matched_this_turn * 5))
                     self.flipped = []
+                    
+                    # 更新傷害顯示
+                    skill_txt = getattr(self, 'current_skill_name', "")
+                    self.info_text = f"{skill_txt} 預計傷害: {get_potential_dmg()}"
+                    
                     if self.combo_energy >= 100: self.state = STATE_FLOW; self.state_timer = now
-                    else: self.state = STATE_PLAYING
-                else: self.state = STATE_CALC; self.state_timer = now
+                    elif self.state == STATE_MATCH_PAUSE: self.state = STATE_PLAYING
+                else:
+                    self.state = STATE_CALC; self.state_timer = now
 
+        # --- 6. 傷害結算：此時才真正扣除 Boss 血量 ---
         elif self.state == STATE_CALC:
             if now - self.state_timer > 1200:
-                cur_atk = self.player_atk + (5 if self.atk_buff_turns > 0 else 0)
-                dmg = self.matched_this_turn * 2 * cur_atk
-                if self.boss_dark_turns > 0: dmg *= 1.5
-                if dmg > 0: self.boss_hp -= dmg; self.boss_hit_timer = now; self.info_text = f"DAMAGE: {int(dmg)}"
+                dmg = get_potential_dmg()
+                if dmg > 0:
+                    self.boss_hp -= dmg
+                    self.boss_hit_timer = now
+                    self.info_text = f"總計造成 {dmg} 點傷害！"
+                
                 self.player_hp -= 10
                 self.boss_action()
                 self.handle_gravity()
                 if self.atk_buff_turns > 0: self.atk_buff_turns -= 1
                 if self.boss_dark_turns > 0: self.boss_dark_turns -= 1
-                if self.boss_hp <= 0: self.state = "WIN"
-                elif self.player_hp <= 0: self.state = "GAMEOVER"
-                else:
-                    self.matched_this_turn, self.flipped = 0, []
-                    self.state = STATE_PREVIEW; self.state_timer = now
+                
+                if self.boss_hp <= 0: self.state = "WIN"; return
+                if self.player_hp <= 0: self.state = "GAMEOVER"; return
+                
+                self.matched_this_turn, self.flipped, self.current_skill_name = 0, [], ""
+                self.state = STATE_PREVIEW; self.state_timer = now
 
+        # --- 7. FLOW 模式 ---
         elif self.state == STATE_FLOW:
             rem = 5 - (now - self.state_timer)//1000
-            self.info_text = f"FLOW MODE: {max(0, rem)}s"
+            self.info_text = f"FLOW MODE ({max(0, rem)}s) | 累計傷害: {get_potential_dmg()}"
             if now - self.state_timer > 5000: self.combo_energy = 0; self.state = STATE_CALC; self.state_timer = now
-
     def run(self):
-        """ 遊戲主迴圈 """
         while True:
             self.screen.fill(COLOR_BG); now = pygame.time.get_ticks()
             for event in pygame.event.get():
                 if event.type == pygame.QUIT: pygame.quit(); return
                 if event.type == pygame.MOUSEBUTTONDOWN:
                     p = pygame.mouse.get_pos()
-                    if self.state == STATE_MENU and self.start_btn.is_clicked(p):
-                        self.reset_game_stats(); self.state = STATE_PREVIEW; self.state_timer = now
+                    
+                    if self.state == STATE_MENU:
+                        if self.start_btn.is_clicked(p):
+                            self.reset_game_stats(); self.state = STATE_PREVIEW; self.state_timer = now
                     elif self.state in ["WIN", "GAMEOVER"]:
-                        if self.end_menu_btn_rect.collidepoint(p): self.state = STATE_MENU
+                        if hasattr(self, 'end_menu_btn_rect') and self.end_menu_btn_rect.collidepoint(p):
+                            self.state = STATE_MENU
                     else:
-                        if self.menu_btn_rect.collidepoint(p): self.state = STATE_MENU
-                        if self.state == STATE_PLAYING and len(self.flipped) < 2:
-                            for c in self.grid:
-                                if c.rect.collidepoint(p) and not c.is_flipped and not c.is_matched:
-                                    c.is_flipped = True; self.flipped.append(c)
-                                    if len(self.flipped) == 2: self.state = STATE_MATCH_PAUSE; self.state_timer = now
-                        elif self.state == STATE_FLOW:
+                        # 遊戲內選單優先偵測
+                        if self.menu_btn_rect.collidepoint(p):
+                            self.state = STATE_MENU
+                            continue 
+                        
+                        # --- 修正點：Flow 模式點擊偵測 ---
+                        if self.state == STATE_FLOW:
                             for c in self.grid:
                                 if c.rect.collidepoint(p) and not c.is_matched:
                                     target = c.element
+                                    # 消除全場同元素
                                     for c2 in self.grid:
                                         if not c2.is_matched and c2.element == target:
-                                            c2.is_matched = True; self.matched_this_turn += 1
+                                            c2.is_matched = True
+                                            self.matched_this_turn += 1
                                     self.handle_gravity()
+                        
+                        # --- 普通遊戲點擊 ---
+                        elif self.state == STATE_PLAYING and len(self.flipped) < 2:
+                            for c in self.grid:
+                                if c.rect.collidepoint(p) and not c.is_flipped and not c.is_matched:
+                                    c.is_flipped = True; self.flipped.append(c)
+                                    if len(self.flipped) == 2:
+                                        self.state = STATE_MATCH_PAUSE; self.state_timer = now
 
-            self.update(); self.draw_ui()
-            if self.state not in [STATE_MENU]:
-                is_f = (self.state in [STATE_PREVIEW, STATE_WIND, STATE_FLOW])
+            self.update()
+            self.draw_ui()
+            
+            # --- 繪製卡牌與震動效果 ---
+            if self.state != STATE_MENU:
+                # 修正點：is_front 必須包含 STATE_WIND
+                is_front = (self.state in [STATE_PREVIEW, STATE_WIND, STATE_FLOW])
+                
                 for c in self.grid:
                     ox, oy = (random.randint(-8, 8), random.randint(-8, 8)) if (self.state == STATE_SCRAMBLE and (now-self.state_timer)<1000) else (0,0)
                     orig = c.rect.topleft; c.rect.x += ox; c.rect.y += oy
-                    c.draw(self.screen, is_f)
+                    c.draw(self.screen, is_front)
                     c.rect.topleft = orig
-            pygame.display.flip(); self.clock.tick(FPS)
+
+            if self.state in ["WIN", "GAMEOVER"]:
+                self.draw_end_screen()
+
+            pygame.display.flip()
+            self.clock.tick(FPS)
 
 if __name__ == "__main__":
     GameApp().run()
